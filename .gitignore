@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Next.js & Vercel
+.next/
+out/
+.vercel/
+tsconfig.tsbuildinfo
+
+# Nested separate frontend repository
+tokendesk-frontend/
+
+# Local environment files (never commit keys)
+.env
+.env*.local
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
