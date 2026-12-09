@@ -578,3 +578,343 @@ export function validateUpdateDoctorInput(
 
   return { ok: true, data: update }
 }
+
+// ---------------------------------------------------------------------------
+// Clinic team: doctor sessions, session dates, clinic bookings
+// Columns mirror the live schema:
+//   doctor_sessions(id, doctor_id, session_name, start_time, end_time,
+//                   token_limit, is_active, created_at)
+//   session_dates(id, session_id, session_date, token_limit, is_enabled,
+//                 created_at)
+// ---------------------------------------------------------------------------
+
+export interface CreateDoctorSessionInput {
+  doctor_id: string
+  session_name: string
+  start_time: string
+  end_time: string
+  token_limit: number
+  is_active?: boolean
+}
+
+export interface UpdateDoctorSessionInput {
+  session_name?: string
+  start_time?: string
+  end_time?: string
+  token_limit?: number
+  is_active?: boolean
+}
+
+export interface CreateSessionDateInput {
+  session_id: string
+  session_date: string
+  token_limit?: number
+  is_enabled?: boolean
+}
+
+export interface UpdateSessionDateInput {
+  session_date?: string
+  token_limit?: number
+  is_enabled?: boolean
+}
+
+const TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/
+
+export function isValidTimeText(value: unknown): value is string {
+  return typeof value === 'string' && TIME_REGEX.test(value.trim())
+}
+
+export function isValidDateText(value: unknown): value is string {
+  if (typeof value !== 'string' || !DATE_REGEX.test(value.trim())) return false
+  const trimmed = value.trim()
+  const parsed = new Date(`${trimmed}T00:00:00Z`)
+  if (Number.isNaN(parsed.getTime())) return false
+  return parsed.toISOString().slice(0, 10) === trimmed
+}
+
+/** Earliest acceptable session_date (UTC today minus a 1-day timezone tolerance). */
+export function earliestSessionDateText(now: Date = new Date()): string {
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1))
+  return d.toISOString().slice(0, 10)
+}
+
+function parseTokenLimit(
+  value: unknown,
+  field: string,
+  errors: Record<string, string>
+): number | undefined {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 500) {
+    errors[field] = `${field} must be an integer between 1 and 500.`
+    return undefined
+  }
+  return value
+}
+
+function parseOptionalBoolean(
+  value: unknown,
+  field: string,
+  errors: Record<string, string>
+): boolean | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'boolean') {
+    errors[field] = `${field} must be a boolean.`
+    return undefined
+  }
+  return value
+}
+
+export function validateCreateDoctorSessionInput(
+  raw: unknown
+): ValidationResult<CreateDoctorSessionInput> {
+  if (!isPlainObject(raw)) {
+    return { ok: false, message: 'Request body must be a JSON object.', errors: { body: 'Expected JSON object.' } }
+  }
+  const errors: Record<string, string> = {}
+
+  if ('clinic_id' in raw) {
+    errors.clinic_id = 'clinic_id is derived from the doctor assignment.'
+  }
+
+  let doctorId = ''
+  if (!isValidUuid(raw.doctor_id)) {
+    errors.doctor_id = 'doctor_id must be a valid UUID.'
+  } else {
+    doctorId = raw.doctor_id.trim()
+  }
+
+  let sessionName = ''
+  if (typeof raw.session_name !== 'string' || !raw.session_name.trim()) {
+    errors.session_name = 'session_name is required.'
+  } else {
+    sessionName = raw.session_name.trim()
+    if (sessionName.length < 2 || sessionName.length > 120) {
+      errors.session_name = 'session_name must be between 2 and 120 characters.'
+    }
+  }
+
+  let startTime = ''
+  if (!isValidTimeText(raw.start_time)) {
+    errors.start_time = 'start_time must be a 24h time (HH:MM).'
+  } else {
+    startTime = raw.start_time.trim()
+  }
+
+  let endTime = ''
+  if (!isValidTimeText(raw.end_time)) {
+    errors.end_time = 'end_time must be a 24h time (HH:MM).'
+  } else {
+    endTime = raw.end_time.trim()
+  }
+
+  if (
+    !errors.start_time &&
+    !errors.end_time &&
+    endTime.slice(0, 5) <= startTime.slice(0, 5)
+  ) {
+    errors.end_time = 'end_time must be after start_time.'
+  }
+
+  const tokenLimit = parseTokenLimit(raw.token_limit, 'token_limit', errors)
+  const isActive = parseOptionalBoolean(raw.is_active, 'is_active', errors)
+
+  if (Object.keys(errors).length > 0 || tokenLimit === undefined) {
+    return { ok: false, message: 'Invalid doctor session data.', errors }
+  }
+
+  return {
+    ok: true,
+    data: {
+      doctor_id: doctorId,
+      session_name: sessionName,
+      start_time: startTime,
+      end_time: endTime,
+      token_limit: tokenLimit,
+      ...(isActive !== undefined ? { is_active: isActive } : {}),
+    },
+  }
+}
+
+export function validateUpdateDoctorSessionInput(
+  raw: unknown
+): ValidationResult<UpdateDoctorSessionInput> {
+  if (!isPlainObject(raw)) {
+    return { ok: false, message: 'Request body must be a JSON object.', errors: { body: 'Expected JSON object.' } }
+  }
+  const errors: Record<string, string> = {}
+
+  if ('doctor_id' in raw) {
+    errors.doctor_id = 'doctor_id cannot be changed; delete and recreate the session.'
+  }
+  if ('clinic_id' in raw) {
+    errors.clinic_id = 'clinic_id cannot be changed.'
+  }
+
+  const update: UpdateDoctorSessionInput = {}
+
+  if (raw.session_name !== undefined) {
+    if (typeof raw.session_name !== 'string' || !raw.session_name.trim()) {
+      errors.session_name = 'session_name cannot be empty.'
+    } else if (raw.session_name.trim().length < 2 || raw.session_name.trim().length > 120) {
+      errors.session_name = 'session_name must be between 2 and 120 characters.'
+    } else {
+      update.session_name = raw.session_name.trim()
+    }
+  }
+
+  if (raw.start_time !== undefined) {
+    if (!isValidTimeText(raw.start_time)) {
+      errors.start_time = 'start_time must be a 24h time (HH:MM).'
+    } else {
+      update.start_time = raw.start_time.trim()
+    }
+  }
+
+  if (raw.end_time !== undefined) {
+    if (!isValidTimeText(raw.end_time)) {
+      errors.end_time = 'end_time must be a 24h time (HH:MM).'
+    } else {
+      update.end_time = raw.end_time.trim()
+    }
+  }
+
+  if (
+    update.start_time !== undefined &&
+    update.end_time !== undefined &&
+    update.end_time.slice(0, 5) <= update.start_time.slice(0, 5)
+  ) {
+    errors.end_time = 'end_time must be after start_time.'
+  }
+
+  if (raw.token_limit !== undefined) {
+    const tokenLimit = parseTokenLimit(raw.token_limit, 'token_limit', errors)
+    if (tokenLimit !== undefined) update.token_limit = tokenLimit
+  }
+
+  const isActive = parseOptionalBoolean(raw.is_active, 'is_active', errors)
+  if (isActive !== undefined) update.is_active = isActive
+
+  if (Object.keys(errors).length > 0) {
+    return { ok: false, message: 'Invalid doctor session update.', errors }
+  }
+  if (Object.keys(update).length === 0) {
+    return {
+      ok: false,
+      message: 'Provide at least one session field to update.',
+      errors: { body: 'No updatable fields provided.' },
+    }
+  }
+
+  return { ok: true, data: update }
+}
+
+export function validateCreateSessionDateInput(
+  raw: unknown
+): ValidationResult<CreateSessionDateInput> {
+  if (!isPlainObject(raw)) {
+    return { ok: false, message: 'Request body must be a JSON object.', errors: { body: 'Expected JSON object.' } }
+  }
+  const errors: Record<string, string> = {}
+
+  let sessionId = ''
+  if (!isValidUuid(raw.session_id)) {
+    errors.session_id = 'session_id must be a valid UUID.'
+  } else {
+    sessionId = raw.session_id.trim()
+  }
+
+  let sessionDate = ''
+  if (!isValidDateText(raw.session_date)) {
+    errors.session_date = 'session_date must be a valid date (YYYY-MM-DD).'
+  } else {
+    sessionDate = raw.session_date.trim()
+    if (sessionDate < earliestSessionDateText()) {
+      errors.session_date = 'session_date cannot be in the past.'
+    }
+  }
+
+  let tokenLimit: number | undefined
+  if (raw.token_limit !== undefined) {
+    tokenLimit = parseTokenLimit(raw.token_limit, 'token_limit', errors)
+  }
+
+  const isEnabled = parseOptionalBoolean(raw.is_enabled, 'is_enabled', errors)
+
+  if (Object.keys(errors).length > 0) {
+    return { ok: false, message: 'Invalid session date data.', errors }
+  }
+
+  return {
+    ok: true,
+    data: {
+      session_id: sessionId,
+      session_date: sessionDate,
+      ...(tokenLimit !== undefined ? { token_limit: tokenLimit } : {}),
+      ...(isEnabled !== undefined ? { is_enabled: isEnabled } : {}),
+    },
+  }
+}
+
+export function validateUpdateSessionDateInput(
+  raw: unknown
+): ValidationResult<UpdateSessionDateInput> {
+  if (!isPlainObject(raw)) {
+    return { ok: false, message: 'Request body must be a JSON object.', errors: { body: 'Expected JSON object.' } }
+  }
+  const errors: Record<string, string> = {}
+
+  if ('session_id' in raw) {
+    errors.session_id = 'session_id cannot be changed.'
+  }
+
+  const update: UpdateSessionDateInput = {}
+
+  if (raw.session_date !== undefined) {
+    if (!isValidDateText(raw.session_date)) {
+      errors.session_date = 'session_date must be a valid date (YYYY-MM-DD).'
+    } else if (raw.session_date.trim() < earliestSessionDateText()) {
+      errors.session_date = 'session_date cannot be in the past.'
+    } else {
+      update.session_date = raw.session_date.trim()
+    }
+  }
+
+  if (raw.token_limit !== undefined) {
+    const tokenLimit = parseTokenLimit(raw.token_limit, 'token_limit', errors)
+    if (tokenLimit !== undefined) update.token_limit = tokenLimit
+  }
+
+  const isEnabled = parseOptionalBoolean(raw.is_enabled, 'is_enabled', errors)
+  if (isEnabled !== undefined) update.is_enabled = isEnabled
+
+  if (Object.keys(errors).length > 0) {
+    return { ok: false, message: 'Invalid session date update.', errors }
+  }
+  if (Object.keys(update).length === 0) {
+    return {
+      ok: false,
+      message: 'Provide at least one session date field to update.',
+      errors: { body: 'No updatable fields provided.' },
+    }
+  }
+
+  return { ok: true, data: update }
+}
+
+export const BOOKING_STATUSES = [
+  'booked',
+  'waiting',
+  'consulting',
+  'completed',
+  'cancelled',
+  'skipped',
+] as const
+
+export type ClinicBookingStatus = (typeof BOOKING_STATUSES)[number]
+
+export function isValidClinicBookingStatus(value: unknown): value is ClinicBookingStatus {
+  return (
+    typeof value === 'string' &&
+    (BOOKING_STATUSES as readonly string[]).includes(value)
+  )
+}

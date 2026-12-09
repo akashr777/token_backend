@@ -1,6 +1,7 @@
-import { type NextRequest } from 'next/server'
+import { type NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { jsonError, jsonOk } from '@/lib/http/responses'
+import { checkRateLimit, extractClientIp } from '@/lib/http/rate-limit'
 import { isValidUuid } from '@/lib/clinics/validation'
 import {
   resubmitGuestClinicApplication,
@@ -9,10 +10,29 @@ import {
 
 type RouteContext = { params: Promise<{ applicationId: string }> }
 
+const RESUBMIT_RATE_LIMIT = { maxRequests: 10, windowMs: 15 * 60 * 1000 }
+
 export async function POST(request: NextRequest, context: RouteContext) {
   const { applicationId } = await context.params
   if (!isValidUuid(applicationId)) {
     return jsonError(400, 'Invalid applicationId UUID.')
+  }
+
+  const ipLimit = checkRateLimit(
+    `clinic-resubmit:ip:${extractClientIp(request)}:${applicationId}`,
+    RESUBMIT_RATE_LIMIT
+  )
+  if (!ipLimit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many resubmission attempts. Please wait before trying again.' },
+      {
+        status: 429,
+        headers: {
+          'Retry-After': String(ipLimit.retryAfterSeconds),
+          'Cache-Control': 'private, no-store',
+        },
+      }
+    )
   }
 
   let body: unknown = {}

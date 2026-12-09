@@ -4,9 +4,10 @@ import { jsonError, jsonOk } from '@/lib/http/responses'
 import { checkRateLimit, extractClientIp } from '@/lib/http/rate-limit'
 import {
   normalizeApplicationPhoneDigits,
-  submitGuestClinicApplication,
+  submitAuthenticatedClinicApplication,
   validatePublicClinicApplicationInput,
 } from '@/lib/clinics/applications'
+import { resolveAuthenticatedActor } from '@/lib/clinics/service'
 
 const IP_RATE_LIMIT = { maxRequests: 5, windowMs: 15 * 60 * 1000 }
 const PHONE_RATE_LIMIT = { maxRequests: 3, windowMs: 15 * 60 * 1000 }
@@ -61,7 +62,20 @@ export async function POST(request: NextRequest) {
   }
 
   const supabase = await createClient()
-  const result = await submitGuestClinicApplication(supabase, parsed.data)
+
+  // Login-first: submission requires a verified Supabase session. The
+  // applicant identity is derived from that session (never the payload),
+  // and the RPC derives the admin mobile from the confirmed auth phone.
+  const actor = await resolveAuthenticatedActor(supabase)
+  if (!actor.ok) {
+    return jsonError(401, 'Sign in with your verified mobile number to register a clinic.')
+  }
+
+  const result = await submitAuthenticatedClinicApplication(
+    supabase,
+    actor.data,
+    parsed.data
+  )
   if (!result.ok) {
     return jsonError(result.status, result.message, result.errors)
   }

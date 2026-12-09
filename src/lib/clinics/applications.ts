@@ -382,10 +382,25 @@ export function validateGuestResubmitInput(
   return { ok: true, data: out }
 }
 
-export async function submitGuestClinicApplication(
+/**
+ * Authenticated-only clinic application submission (login-first).
+ * The applicant identity and verified admin mobile are derived server-side
+ * from the Supabase session inside submit_clinic_application; the client
+ * supplied admin_mobile_number is never trusted as the system of record.
+ * No clinic row is created and no role is promoted here.
+ */
+export async function submitAuthenticatedClinicApplication(
   supabase: SupabaseClient,
+  actor: AuthenticatedActor,
   input: PublicClinicApplicationInput
 ): Promise<ServiceResult<ClinicApplicationReceipt>> {
+  if (actor.role === 'doctor') {
+    return {
+      ok: false,
+      status: 403,
+      message: 'Doctor accounts cannot submit clinic owner applications.',
+    }
+  }
   const { data, error } = await supabase.rpc('submit_clinic_application', {
     p_clinic_name: input.clinic_name,
     p_phone_number: input.phone_number,
@@ -430,6 +445,9 @@ export async function submitGuestClinicApplication(
 
   return { ok: true, status: 201, data: row as ClinicApplicationReceipt }
 }
+
+/** @deprecated Guest submission removed (login-first, migration 021). */
+export const submitGuestClinicApplication = submitAuthenticatedClinicApplication
 
 export async function getGuestClinicApplicationStatus(
   supabase: SupabaseClient,

@@ -47,7 +47,7 @@ export async function resolveAuthenticatedActor(
   return { ok: true, status: 200, data: { userId: user.id, role } }
 }
 
-async function isDoctorAssignedToClinic(
+export async function isDoctorAssignedToClinic(
   supabase: SupabaseClient,
   clinicId: string,
   profileId: string
@@ -536,7 +536,7 @@ async function ensureDoctorNotAlreadyAssignedToClinic(
   return { ok: true, status: 200, data: null }
 }
 
-function ensureClinicApprovedForOwnerMutation(
+export function ensureClinicApprovedForOwnerMutation(
   actor: AuthenticatedActor,
   clinic: ClinicRow
 ): ServiceResult<null> {
@@ -602,13 +602,58 @@ export async function listMyClinicApplications(
   }))
   const ownedClinicIds = new Set(ownedClinics.map((c) => c.id))
 
-  // Gracefully merge any matched guest clinic applications (RLS scopes to verified phone/owner)
-  const appRows =
-    !appsRes.error && Array.isArray(appsRes.data)
-      ? appsRes.data
-          .map((row) => serializeClinicApplicationForAdmin(row as Record<string, unknown>))
-          .filter((app) => !app.claimed_clinic_id || !ownedClinicIds.has(app.claimed_clinic_id))
-      : []
+  // Defense in depth: RLS already scopes clinic_applications to the
+  // applicant / claim owner / verified-admin-mobile match (and super_admin
+  // sees all), but re-filter server-side so a policy regression can never
+  // leak other applicants' rows through this endpoint.
+  let visibleAppRows: Array<Record<string, unknown>> = []
+  if (!appsRes.error && Array.isArray(appsRes.data)) {
+    const allRows = appsRes.data as Array<Record<string, unknown>>
+    if (actor.role === 'super_admin') {
+      visibleAppRows = allRows
+    } else {
+      let actorPhone: string | null = null
+      let actorPhoneConfirmed = false
+      try {
+        const { data } = await supabase.auth.getUser()
+        actorPhone = data.user?.phone ?? null
+        actorPhoneConfirmed = Boolean(
+          (data.user as { phone_confirmed_at?: string | null } | null)?.phone_confirmed_at
+        )
+      } catch {
+        actorPhone = null
+        actorPhoneConfirmed = false
+      }
+
+      const phoneDigitsMatch = (candidate: unknown): boolean => {
+        if (!actorPhoneConfirmed || !actorPhone || typeof candidate !== 'string') {
+          return false
+        }
+        const normalize = (value: string) => value.replace(/\D/g, '')
+        const left = normalize(actorPhone)
+        const right = normalize(candidate)
+        if (!left || !right) return false
+        return (
+          left === right ||
+          (left.length === 10 && right === `91${left}`) ||
+          (right.length === 10 && left === `91${right}`)
+        )
+      }
+
+      visibleAppRows = allRows.filter((row) => {
+        if (row.applicant_user_id === actor.userId) return true
+        if (row.claimed_by_profile_id === actor.userId) return true
+        return (
+          phoneDigitsMatch(row.admin_mobile_number) ||
+          phoneDigitsMatch(row.admin_mobile_digits)
+        )
+      })
+    }
+  }
+
+  const appRows = visibleAppRows
+    .map((row) => serializeClinicApplicationForAdmin(row))
+    .filter((app) => !app.claimed_clinic_id || !ownedClinicIds.has(app.claimed_clinic_id))
 
   const combined = [...appRows, ...ownedClinics].sort((a, b) => {
     const tA = new Date(String(a.created_at ?? 0)).getTime()

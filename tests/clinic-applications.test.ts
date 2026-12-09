@@ -12,7 +12,7 @@ import {
   claimApprovedGuestClinicApplication,
   getGuestClinicApplicationStatus,
   resubmitGuestClinicApplication,
-  submitGuestClinicApplication,
+  submitAuthenticatedClinicApplication,
   validateGuestResubmitInput,
   validatePublicClinicApplicationInput,
 } from '../src/lib/clinics/applications.ts'
@@ -239,7 +239,10 @@ test('guest submission, token status check, rejection resubmission, and post-app
   } as unknown as SupabaseClient
 
   // 1. Guest submits application with zero auth/OTP -> pending, no clinics created
-  const receipt = await submitGuestClinicApplication(fakeSupabase, {
+  const receipt = await submitAuthenticatedClinicApplication(
+          fakeSupabase,
+          { userId: APPLICANT_USER_ID, role: 'user' },
+          {
     clinic_name: 'Horizon Care',
     phone_number: '+919876543210',
     admin_full_name: 'Dr. Rajesh',
@@ -252,7 +255,10 @@ test('guest submission, token status check, rejection resubmission, and post-app
   assert.equal(receipt.data.status, 'pending')
 
   // Duplicate pending submission returns 409
-  const duplicate = await submitGuestClinicApplication(fakeSupabase, {
+  const duplicate = await submitAuthenticatedClinicApplication(
+          fakeSupabase,
+          { userId: APPLICANT_USER_ID, role: 'user' },
+          {
     clinic_name: 'Horizon Care',
     phone_number: '+919876543210',
     admin_full_name: 'Dr. Rajesh',
@@ -429,7 +435,10 @@ test('approved clinic admin without Auth account can activate via OTP with shoul
   } as unknown as SupabaseClient
 
   // 1. Guest submits application without auth account
-  const receipt = await submitGuestClinicApplication(fakeSupabase, {
+  const receipt = await submitAuthenticatedClinicApplication(
+          fakeSupabase,
+          { userId: APPLICANT_USER_ID, role: 'user' },
+          {
     clinic_name: 'New Horizon Clinic',
     phone_number: '+918086646352',
     admin_full_name: 'Dr. Sharma',
@@ -507,7 +516,10 @@ test('OTP verification fails with wrong mobile number', async () => {
     },
   } as unknown as SupabaseClient
 
-  const receipt = await submitGuestClinicApplication(fakeSupabase, {
+  const receipt = await submitAuthenticatedClinicApplication(
+          fakeSupabase,
+          { userId: APPLICANT_USER_ID, role: 'user' },
+          {
     clinic_name: 'Test Clinic',
     phone_number: '+918086646352',
     admin_full_name: 'Dr. Test',
@@ -574,7 +586,10 @@ test('pending and rejected applications cannot be claimed via OTP', async () => 
     },
   } as unknown as SupabaseClient
 
-  const receipt = await submitGuestClinicApplication(fakeSupabase, {
+  const receipt = await submitAuthenticatedClinicApplication(
+          fakeSupabase,
+          { userId: APPLICANT_USER_ID, role: 'user' },
+          {
     clinic_name: 'Pending Clinic',
     phone_number: '+918086646352',
     admin_full_name: 'Dr. Pending',
@@ -668,7 +683,10 @@ test('duplicate clinic claim is prevented after successful activation', async ()
     },
   } as unknown as SupabaseClient
 
-  const receipt = await submitGuestClinicApplication(fakeSupabase, {
+  const receipt = await submitAuthenticatedClinicApplication(
+          fakeSupabase,
+          { userId: APPLICANT_USER_ID, role: 'user' },
+          {
     clinic_name: 'Unique Clinic',
     phone_number: '+918086646352',
     admin_full_name: 'Dr. Unique',
