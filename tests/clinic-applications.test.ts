@@ -13,6 +13,7 @@ import {
   getGuestClinicApplicationStatus,
   resubmitGuestClinicApplication,
   submitAuthenticatedClinicApplication,
+  submitGuestClinicApplication,
   validateGuestResubmitInput,
   validatePublicClinicApplicationInput,
 } from '../src/lib/clinics/applications.ts'
@@ -714,4 +715,137 @@ test('duplicate clinic claim is prevented after successful activation', async ()
     assert.match(secondClaim.message, /already been claimed|conflicting record|duplicate/)
   }
   assert.equal(clinics.length, 1) // No duplicate clinic created
+})
+
+test('submitGuestClinicApplication submits pending application without login and preserves clear 409 conflicts', async () => {
+  const applications: Array<Record<string, unknown>> = []
+  const activeClinics = [{ admin_mobile_number: '+919876500000', is_active: true }]
+
+  const fakeSupabase = {
+    async rpc(fn: string, args: Record<string, unknown>) {
+      if (fn !== 'submit_clinic_application') {
+        return { data: null, error: { code: '42883', message: `Unknown RPC: ${fn}` } }
+      }
+      const digits = String(args.p_admin_mobile_number ?? '').replace(/\D/g, '')
+      const e164 = digits.length === 10 ? `+91${digits}` : `+${digits}`
+
+      if (activeClinics.some((c) => c.is_active && c.admin_mobile_number === e164)) {
+        return {
+          data: null,
+          error: {
+            code: '23505',
+            message:
+              'An active clinic already exists for this admin mobile number. Please sign in with OTP on this number.',
+          },
+        }
+      }
+
+      if (applications.some((a) => a.status === 'pending' && a.admin_mobile_number === e164)) {
+        return {
+          data: null,
+          error: {
+            code: '23505',
+            message:
+              'A clinic application for this admin mobile number is already pending Super Admin review.',
+          },
+        }
+      }
+
+      const row = {
+        id: APP_ID,
+        clinic_name: args.p_clinic_name,
+        status: 'pending',
+        admin_full_name: args.p_admin_full_name,
+        admin_mobile_number: e164,
+        submitted_at: '2026-12-09T14:00:00Z',
+        status_token: 'guest-status-token-abc123',
+      }
+      applications.push(row)
+      return { data: [row], error: null }
+    },
+  } as unknown as SupabaseClient
+
+  // Guest submits with 10-digit local mobile -> normalized to +91... and pending
+  const created = await submitGuestClinicApplication(fakeSupabase, {
+    clinic_name: 'Carewell Clinic',
+    phone_number: '9876543211',
+    admin_full_name: 'Meera Nair',
+    admin_mobile_number: '9876543211',
+  })
+  assert.equal(created.ok, true)
+  assert.equal(created.status, 201)
+  if (created.ok) {
+    assert.equal(created.data.status, 'pending')
+    assert.equal(created.data.admin_mobile_number, '+919876543211')
+    assert.equal(created.data.status_token, 'guest-status-token-abc123')
+  }
+
+  // Second pending application for the same admin mobile returns clear 409
+  const duplicatePending = await submitGuestClinicApplication(fakeSupabase, {
+    clinic_name: 'Different Name Same Mobile',
+    phone_number: '+919876543222',
+    admin_full_name: 'Meera Nair',
+    admin_mobile_number: '+919876543211',
+  })
+  assert.equal(duplicatePending.ok, false)
+  if (!duplicatePending.ok) {
+    assert.equal(duplicatePending.status, 409)
+    assert.match(duplicatePending.message, /already pending/i)
+  }
+
+  // Submitting for an already-active clinic mobile returns clear 409
+  const duplicateClinic = await submitGuestClinicApplication(fakeSupabase, {
+    clinic_name: 'Existing Clinic Mobile',
+    phone_number: '+919876500000',
+    admin_full_name: 'Owner Two',
+    admin_mobile_number: '+919876500000',
+  })
+  assert.equal(duplicateClinic.ok, false)
+  if (!duplicateClinic.ok) {
+    assert.equal(duplicateClinic.status, 409)
+    assert.match(duplicateClinic.message, /active clinic already exists/i)
+  }
+})
+
+test('migration 023 and POST /api/clinic-applications support hybrid guest/auth submission securely', () => {
+  const sql = fs.readFileSync(
+    path.join(
+      process.cwd(),
+      'supabase',
+      'migrations',
+      '023_guest_clinic_applications_support.sql'
+    ),
+    'utf8'
+  )
+
+  assert.match(sql, /idx_clinic_applications_pending_mobile_unique/)
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.submit_clinic_application/)
+  assert.match(sql, /v_applicant_user_id := NULL;/)
+  assert.match(sql, /v_admin_digits := private\.normalize_phone_digits\(v_auth_phone\);/)
+  assert.match(sql, /An active clinic already exists for this admin mobile number/)
+  assert.match(sql, /already pending Super Admin review/)
+  assert.equal(/INSERT INTO public\.clinics/.test(sql), false)
+  assert.equal(/UPDATE public\.profiles/.test(sql), false)
+  assert.match(
+    sql,
+    /GRANT EXECUTE ON FUNCTION public\.submit_clinic_application[\s\S]*?TO anon, authenticated, service_role/
+  )
+  assert.match(
+    sql,
+    /GRANT EXECUTE ON FUNCTION public\.get_clinic_application_status\(uuid, text\) TO anon, authenticated, service_role/
+  )
+  assert.match(
+    sql,
+    /GRANT EXECUTE ON FUNCTION public\.resubmit_guest_clinic_application[\s\S]*?TO anon, authenticated, service_role/
+  )
+
+  const routeSource = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'app', 'api', 'clinic-applications', 'route.ts'),
+    'utf8'
+  )
+  assert.match(routeSource, /checkRateLimit/)
+  assert.match(routeSource, /validatePublicClinicApplicationInput/)
+  assert.match(routeSource, /submitAuthenticatedClinicApplication/)
+  assert.match(routeSource, /submitGuestClinicApplication/)
+  assert.equal(routeSource.includes('SUPABASE_SERVICE_ROLE_KEY'), false)
 })

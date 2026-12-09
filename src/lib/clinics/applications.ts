@@ -382,25 +382,10 @@ export function validateGuestResubmitInput(
   return { ok: true, data: out }
 }
 
-/**
- * Authenticated-only clinic application submission (login-first).
- * The applicant identity and verified admin mobile are derived server-side
- * from the Supabase session inside submit_clinic_application; the client
- * supplied admin_mobile_number is never trusted as the system of record.
- * No clinic row is created and no role is promoted here.
- */
-export async function submitAuthenticatedClinicApplication(
+async function invokeSubmitClinicApplicationRpc(
   supabase: SupabaseClient,
-  actor: AuthenticatedActor,
   input: PublicClinicApplicationInput
 ): Promise<ServiceResult<ClinicApplicationReceipt>> {
-  if (actor.role === 'doctor') {
-    return {
-      ok: false,
-      status: 403,
-      message: 'Doctor accounts cannot submit clinic owner applications.',
-    }
-  }
   const { data, error } = await supabase.rpc('submit_clinic_application', {
     p_clinic_name: input.clinic_name,
     p_phone_number: input.phone_number,
@@ -421,6 +406,15 @@ export async function submitAuthenticatedClinicApplication(
   })
 
   if (error) {
+    if (error.code === '23505') {
+      return {
+        ok: false,
+        status: 409,
+        message:
+          error.message ||
+          'An active clinic or pending application already exists for this admin mobile number.',
+      }
+    }
     if (error.code === 'P0001') {
       return {
         ok: false,
@@ -446,8 +440,38 @@ export async function submitAuthenticatedClinicApplication(
   return { ok: true, status: 201, data: row as ClinicApplicationReceipt }
 }
 
-/** @deprecated Guest submission removed (login-first, migration 021). */
-export const submitGuestClinicApplication = submitAuthenticatedClinicApplication
+/**
+ * Unauthenticated guest clinic application submission (status = 'pending').
+ * No clinic record is created and no role is promoted until Super Admin approval
+ * followed by OTP login matching the registered admin mobile number.
+ */
+export async function submitGuestClinicApplication(
+  supabase: SupabaseClient,
+  input: PublicClinicApplicationInput
+): Promise<ServiceResult<ClinicApplicationReceipt>> {
+  return invokeSubmitClinicApplicationRpc(supabase, input)
+}
+
+/**
+ * Authenticated clinic application submission.
+ * The applicant identity and verified admin mobile are derived server-side
+ * from the Supabase session inside submit_clinic_application.
+ * No clinic row is created and no role is promoted here.
+ */
+export async function submitAuthenticatedClinicApplication(
+  supabase: SupabaseClient,
+  actor: AuthenticatedActor,
+  input: PublicClinicApplicationInput
+): Promise<ServiceResult<ClinicApplicationReceipt>> {
+  if (actor.role === 'doctor') {
+    return {
+      ok: false,
+      status: 403,
+      message: 'Doctor accounts cannot submit clinic owner applications.',
+    }
+  }
+  return invokeSubmitClinicApplicationRpc(supabase, input)
+}
 
 export async function getGuestClinicApplicationStatus(
   supabase: SupabaseClient,
@@ -460,6 +484,15 @@ export async function getGuestClinicApplicationStatus(
   })
 
   if (error) {
+    if (error.code === '23505') {
+      return {
+        ok: false,
+        status: 409,
+        message:
+          error.message ||
+          'An active clinic or pending application already exists for this admin mobile number.',
+      }
+    }
     const mapped = mapDatabaseError(error)
     return { ok: false, status: mapped.status, message: mapped.message }
   }
@@ -492,6 +525,15 @@ export async function resubmitGuestClinicApplication(
   })
 
   if (error) {
+    if (error.code === '23505') {
+      return {
+        ok: false,
+        status: 409,
+        message:
+          error.message ||
+          'An active clinic or pending application already exists for this admin mobile number.',
+      }
+    }
     const mapped = mapDatabaseError(error)
     return { ok: false, status: mapped.status, message: mapped.message }
   }
@@ -526,6 +568,15 @@ export async function claimApprovedGuestClinicApplication(
   })
 
   if (error) {
+    if (error.code === '23505') {
+      return {
+        ok: false,
+        status: 409,
+        message:
+          error.message ||
+          'An active clinic or pending application already exists for this admin mobile number.',
+      }
+    }
     const mapped = mapDatabaseError(error)
     return { ok: false, status: mapped.status, message: mapped.message }
   }
