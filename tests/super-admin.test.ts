@@ -349,7 +349,16 @@ test('Super Admin backend routes, pages, and proxy enforce super_admin authoriza
   // Must never hardcode a phone number in source
   assert.equal(/\+?91\d{10}/.test(scriptSource), false)
 
-  // Application src and frontend src must never reference SUPABASE_SERVICE_ROLE_KEY or provisioning script
+  // Frontend src must never reference SUPABASE_SERVICE_ROLE_KEY, and only the
+  // explicit server-only admin client factory may read it in backend src.
+  const allowedServiceRoleFile = path.resolve(
+    process.cwd(),
+    'src',
+    'lib',
+    'supabase',
+    'admin.ts'
+  )
+
   for (const dir of [
     path.join(process.cwd(), 'src'),
     path.join(process.cwd(), 'tokendesk-frontend', 'src'),
@@ -363,11 +372,23 @@ test('Super Admin backend routes, pages, and proxy enforce super_admin authoriza
           stack.push(full)
         } else if (/\.(ts|tsx|js|mjs)$/.test(entry.name)) {
           const content = fs.readFileSync(full, 'utf8')
+          const resolvedFull = path.resolve(full)
+          if (resolvedFull === allowedServiceRoleFile) {
+            assert.match(content, /typeof window !== 'undefined'/)
+            continue
+          }
           assert.equal(
             content.includes('SUPABASE_SERVICE_ROLE_KEY'),
             false,
             `${full} must not reference SUPABASE_SERVICE_ROLE_KEY`
           )
+          if (/['"]use client['"]/.test(content)) {
+            assert.equal(
+              content.includes('@/lib/supabase/admin'),
+              false,
+              `Client file ${full} must never import server admin helper`
+            )
+          }
         }
       }
     }

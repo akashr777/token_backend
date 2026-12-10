@@ -74,21 +74,36 @@ test('supported application roles include user, clinic_owner, doctor, super_admi
   assert.equal(isValidAppRole(null), false)
 })
 
-test('frontend src contains no service-role keys or secret keys', () => {
-  const srcRoot = path.resolve(process.cwd(), 'src')
+test('frontend and non-admin app src contain no service-role keys or secret keys', () => {
+  const roots = [
+    path.resolve(process.cwd(), 'src'),
+    path.resolve(process.cwd(), 'tokendesk-frontend', 'src'),
+  ]
+  const allowedAdminFactory = path.resolve(process.cwd(), 'src', 'lib', 'supabase', 'admin.ts')
   const files: string[] = []
 
   function walk(dir: string) {
+    if (!fs.existsSync(dir)) return
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) walk(full)
       else files.push(full)
     }
   }
-  walk(srcRoot)
+  for (const root of roots) walk(root)
 
   for (const file of files) {
     const content = fs.readFileSync(file, 'utf8')
+    // Embedded secret key literals must never appear anywhere
+    assert.equal(
+      /sb_secret_[A-Za-z0-9_-]{8,}/.test(content),
+      false,
+      `Hardcoded secret literal found in ${file}`
+    )
+    if (path.resolve(file) === allowedAdminFactory) {
+      assert.match(content, /typeof window !== 'undefined'/)
+      continue
+    }
     assert.equal(
       /service_role|sb_secret_|SUPABASE_SERVICE_ROLE_KEY/i.test(content),
       false,

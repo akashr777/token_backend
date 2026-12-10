@@ -22,3 +22,16 @@ export function jsonError(
     }
   )
 }
+
+export function jsonRateLimited(message: string, retryAfterSeconds: number) {
+  return NextResponse.json(
+    { error: message },
+    {
+      status: 429,
+      headers: {
+        'Retry-After': String(retryAfterSeconds),
+        'Cache-Control': 'private, no-store',
+      },
+    }
+  )
+}
